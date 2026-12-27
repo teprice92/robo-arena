@@ -31,7 +31,7 @@ test('unique ids and display names', () => {
 test('distinct equipment and slot parameters', () => {
   for (const slot of slots) {
     const options = parts.filter(p => p.slot === slot);
-    assert.ok(options.length >= 3);
+    assert.ok(options.length >= 5);
     for (const key of ['stats', 'behavior'])
       assert.equal(new Set(options.map(p => JSON.stringify(p[key]))).size, options.length);
   }
@@ -71,16 +71,19 @@ test('commander profiles and signature slots resolve', () => {
     label(c.emblem);
     color(c.colors.primary);
     color(c.colors.accent);
-    assert.ok(Array.isArray(c.taunts) && c.taunts.length >= 3);
+    assert.ok(Array.isArray(c.taunts) && new Set(c.taunts).size >= 6);
     c.taunts.forEach(label);
-    keys(c.signatureBuild, slots);
-    for (const slot of slots)
-      assert.equal(parts.find(p => p.id === c.signatureBuild[slot])?.slot, slot);
+    assert.notDeepEqual(c.secondaryBuild, c.signatureBuild);
+    for (const build of [c.signatureBuild, c.secondaryBuild]) {
+      keys(build, slots);
+      for (const slot of slots)
+        assert.equal(parts.find(p => p.id === build[slot])?.slot, slot);
+    }
   }
 });
 
 test('arena themes and bounded cover', () => {
-  assert.ok(arenas.length >= 2 && arenas.some(a => a.id === 'kallax'));
+  assert.ok(arenas.length >= 3 && arenas.some(a => a.id === 'kallax'));
   for (const a of arenas) {
     label(a.desc);
     assert.ok(Array.isArray(a.size) && a.size.length === 2);
@@ -94,5 +97,20 @@ test('arena themes and bounded cover', () => {
       range(x, (w-a.size[0])/2, (a.size[0]-w)/2);
       range(z, (d-a.size[1])/2, (a.size[1]-d)/2);
     }
+  }
+});
+
+test('every part has a stat advantage over each same-slot alternative', () => {
+  for (const a of parts)
+    for (const b of parts)
+      if (a !== b && a.slot === b.slot)
+        assert.ok(Object.keys(limits).some(k => a.stats[k] > b.stats[k]), a.id + ' vs ' + b.id);
+});
+
+test('Bloomcoil keeps the center firing lane clear and offers symmetric cover', () => {
+  const { walls } = arenas.find(a => a.id === 'bloomcoil');
+  for (const { x, z, w, d, h } of walls) {
+    assert.ok(Math.abs(z) - d / 2 >= 3);
+    assert.ok(walls.some(b => b.x === -x && b.z === -z && b.w === w && b.d === d && b.h === h));
   }
 });

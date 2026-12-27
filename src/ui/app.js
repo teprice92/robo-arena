@@ -1,26 +1,38 @@
 // Screens and flow. The engine and network layers do not know about any of this.
 import { VERSION } from '../engine/version.js';
-import { SLOTS, sumStats } from '../engine/combat.js';
+import { SLOTS } from '../engine/combat.js';
+import { compareBehavior, compareTotals, signed } from '../engine/compare.js';
 import { createAI } from '../engine/ai.js';
+import { EVENT } from '../engine/sim.js';
 import { isValidBuild, loadContent, repairBuild, resolveBuild } from '../engine/content.js';
 import { GuestMatch, HostMatch, LocalMatch } from '../engine/match.js';
 import { PROTOCOL } from '../net/codec.js';
 import { Link } from '../net/link.js';
 import { h, moveFocus } from './dom.js';
+import { Fullscreen, isFullscreenKey } from './fullscreen.js';
 import { createHud } from './hud.js';
 import { CONTROL_HELP, Input } from './input.js';
+import { addResult, canStart, gamesPlayed, sameBuild, seriesScore } from './series.js';
 import { Profile } from './storage.js';
 
 const ui = document.getElementById('ui');
 const toastEl = document.getElementById('toast');
 const input = new Input();
 let stage, content, arena, profile;
+const full = new Fullscreen(document, () => {
+  document.querySelectorAll('.full').forEach(labelFull);
+  // Some browsers report the new size only a frame after the switch.
+  stage?.resize();
+  requestAnimationFrame(() => stage?.resize());
+});
 
 const state = {
   screen: '', mode: 'practice', commander: null, build: null, slot: 'body',
   back: null,        // what Escape or a gamepad's B does on this screen
   link: null, role: null, peer: null, ready: false, matchCount: 0,
   fight: null,
+  series: null,      // running score against the same rival
+  onPeer: null,      // redraws the open screen when the linked rival does something
 };
 
 // ---------- helpers ----------
@@ -33,18 +45,37 @@ function toast(text) {
   toastTimer = setTimeout(() => toastEl.classList.remove('on'), 5000);
 }
 
+async function toggleFull() {
+  if (full.supported && !(await full.toggle())) toast('The browser did not allow full screen. Press F or click the button.');
+}
+function labelFull(el) {
+  el.setAttribute('aria-label', full.on ? 'Leave full screen' : 'Full screen');
+  el.setAttribute('aria-pressed', String(full.on));
+  el.title = full.on ? 'Leave full screen (F)' : 'Full screen (F)';
+}
+/** A button for the corner of a screen, or null where the browser has no full screen. */
+function fullButton(props = {}) {
+  if (!full.supported) return null;
+  // Let go of focus in a fight, so Space jumps instead of pressing this again.
+  const el = h('button.full', { type: 'button', onclick: () => { if (input.active) el.blur(); toggleFull(); }, ...props }, h('i'));
+  labelFull(el);
+  return el;
+}
+
 function show(name, el, back) {
   state.screen = name;
   state.back = back;
+  state.onPeer = null;
   input.active = name === 'fight';
   document.body.dataset.screen = name;
+  if (name !== 'fight') el.append(...[fullButton()].filter(Boolean));
   ui.replaceChildren(el);
   (el.querySelector('[data-first]') ?? el.querySelector('button:not(:disabled)'))?.focus({ preventScroll: true });
 }
 
 const btn = (label, onclick, extra = '', props = {}) => h(`button.btn${extra}`, { type: 'button', onclick, ...props }, label);
 const commanderOf = id => content.commanderById.get(id);
-const lookOf = (id, build) => ({ parts: resolveBuild(content, build), colors: commanderOf(id).colors });
+const lookOf = (id, build) => ({ parts: resolveBuild(content, build), colors: commanderOf(id).colors, emblem: commanderOf(id).emblem });
 const savedBuild = id => repairBuild(content, profile.buildFor(id), commanderOf(id));
 const coarse = () => matchMedia('(pointer: coarse)').matches;
 
@@ -82,7 +113,7 @@ function controlsScreen() {
   show('controls', h('div.screen.panel', {},
     h('h1', {}, 'Controls'),
     h('table', {}, h('thead', {}, h('tr', {}, ['Action', 'Keyboard', 'Gamepad'].map(t => h('th', { scope: 'col' }, t)))),
-      h('tbody', {}, CONTROL_HELP.map(([a, ...rest]) => h('tr', {}, h('th', { scope: 'row' }, a), rest.map(t => h('td', {}, t)))))),
+      h('tbody', {}, CONTROL_HELP.filter(([a]) => full.supported || a !== 'Full screen').map(([a, ...rest]) => h('tr', {}, h('th', { scope: 'row' }, a), rest.map(t => h('td', {}, t)))))),
     h('p', {}, 'On a touch screen, drag on the left half to move and use the buttons on the right. Aim is automatic: shots go where your marker is. Watch for decoys and cloaks.'),
     h('div.row', {}, btn('Back', titleScreen, '.primary'))), titleScreen);
 }
@@ -107,7 +138,8 @@ function commanderScreen() {
 // ---------- garage ----------
 
 const SLOT_NAMES = { body: 'Body', gun: 'Gun', bomb: 'Bomb', pod: 'Pod', legs: 'Legs' };
-const STAT_ROWS = [['hp', 'HP', 1500], ['speed', 'Speed', 14], ['armor', 'Armor', 30], ['dash', 'Dash', 10], ['jump', 'Jump', 8]];
+const STAT_MAX = { hp: 1500, speed: 14, armor: 30, dash: 10, jump: 8 };
+const tone = good => (good > 0 ? '.up' : good < 0 ? '.dn' : '');
 const n = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
 
 function facts({ slot, behavior: b }) {
@@ -127,7 +159,29 @@ function garageScreen() {
   const leave = state.link ? lobbyScreen : commanderScreen;
   const tabs = h('div.tabs', { role: 'group', 'aria-label': 'Part slots' });
   const list = h('div.parts');
-  const stats = h('dl.stats');
+  const stats = h('dl.stats'), swap = h('p.swap', { 'aria-live': 'polite' });
+  const current = () => resolveBuild(content, state.build);
+
+  /** Totals of the current build, or what they would become with `part`. */
+  function drawStats(part = null) {
+    const build = current(), worn = build[state.slot];
+    if (part?.id === worn.id) part = null;
+    stats.replaceChildren(...compareTotals(build, part ?? worn).flatMap(r => {
+      const max = STAT_MAX[r.key], at = v => Math.min(100, (v / max) * 100);
+      const lo = at(Math.min(r.from, r.to)), hi = at(Math.max(r.from, r.to));
+      return [h('dt', {}, r.label), h('dd', {},
+        h('span.meter', {}, h('i', { style: { width: `${lo}%` } }), r.delta !== 0 && h(`i.gap${tone(r.good)}`, { style: { left: `${lo}%`, width: `${hi - lo}%` } })),
+        h('b', {}, `${r.to}${r.unit}`), h(`em.delta${tone(r.good)}`, {}, r.delta ? signed(r) : ''))];
+    }));
+    swap.textContent = part ? `${worn.name} → ${part.name}` : 'Point at a part to compare it';
+  }
+
+  /** What swapping to `part` gains and loses. Arrows as well as colors, so it reads either way. */
+  function changes(part) {
+    const build = current();
+    const rows = [...compareTotals(build, part).filter(r => r.delta), ...compareBehavior(build[state.slot], part)];
+    return h('span.changes', {}, rows.map(r => h(`span.chg${tone(r.good)}`, {}, `${r.good > 0 ? '▲' : r.good < 0 ? '▼' : '•'} ${r.label} ${signed(r)}`)));
+  }
 
   function draw(focus) {
     tabs.replaceChildren(...SLOTS.map(s => h('button.tab', {
@@ -138,22 +192,25 @@ function garageScreen() {
       return h('button.part', {
         type: 'button', 'aria-pressed': String(on), style: { '--c': p.color },
         onclick: () => {
+          if (on) return;
           state.build = { ...state.build, [state.slot]: p.id };
           profile.setBuild(c.id, state.build);
-          stage.showBuild(lookOf(c.id, state.build));
+          stage.showBuild(lookOf(c.id, state.build), state.slot);
           draw('part');
         },
-      }, h('strong', {}, p.name), h('span', {}, p.desc), h('small', {}, facts(p).filter(Boolean).join(' · ')));
+        onpointerenter: e => { if (e.pointerType === 'mouse') drawStats(p); },
+        onpointerleave: () => drawStats(),
+        onfocus: () => drawStats(p),
+        onblur: () => drawStats(),
+      }, h('strong', {}, p.name, on && h('span.fitted', {}, 'Fitted')), h('span', {}, p.desc), h('small', {}, facts(p).filter(Boolean).join(' · ')), !on && changes(p));
     }));
-    const total = sumStats(SLOTS.map(s => content.partById.get(state.build[s])));
-    stats.replaceChildren(...STAT_ROWS.flatMap(([k, label, max]) => [h('dt', {}, label),
-      h('dd', {}, h('span.meter', {}, h('i', { style: { width: `${Math.min(100, (total[k] / max) * 100)}%` } })), h('b', {}, String(+total[k].toFixed(1)) + (k === 'armor' ? '%' : '')))]));
+    drawStats();
     if (focus) (focus === 'tab' ? tabs : list).querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
   }
   draw();
-  const next = state.link ? ['Done', lobbyScreen] : state.mode === 'linked' ? ['Link up', linkScreen] : ['Fight', startPractice];
+  const next = state.link ? ['Done', lobbyScreen] : state.mode === 'linked' ? ['Link up', linkScreen] : ['Fight', () => startPractice()];
   show('garage', h('div.screen.garage', {},
-    h('header', {}, h('h1', {}, `${c.name}’s garage`), stats),
+    h('header', {}, h('h1', {}, `${c.name}’s garage`), stats, swap),
     h('div.bench', {}, tabs, list,
       h('div.row', {}, btn('Back', leave, '.quiet'),
         btn('Signature build', () => {
@@ -167,9 +224,12 @@ function garageScreen() {
 
 // ---------- practice ----------
 
-function startPractice() {
-  const rivals = content.commanders.filter(c => c.id !== state.commander);
-  const rival = rivals[Math.floor(Math.random() * rivals.length)] ?? commanderOf(state.commander);
+const RIVAL_LIST = () => content.commanders.filter(c => c.id !== state.commander);
+
+/** rivalId: whom to fight. Without one, picks at random. */
+function startPractice(rivalId = null) {
+  const rivals = RIVAL_LIST();
+  const rival = commanderOf(rivalId) ?? rivals[Math.floor(Math.random() * rivals.length)] ?? commanderOf(state.commander);
   const builds = [state.build, repairBuild(content, null, rival)];
   beginFight({
     mode: 'practice', local: 0, commanders: [state.commander, rival.id], builds, arena,
@@ -182,6 +242,7 @@ function startPractice() {
 function dropLink(reason = null) {
   const link = state.link;
   state.link = null; state.peer = null; state.ready = false; state.role = null;
+  if (link) state.series = null;
   link?.close(reason);
 }
 
@@ -324,10 +385,11 @@ function drawLobby() {
     them && them.id === me.id && h('p.fine', {}, 'You both picked the same commander, so this match will not count in the record.'),
     h('div.row', {}, btn('Leave', leave, '.quiet'), btn('Change build', garageScreen),
       btn(state.ready ? 'Waiting for rival…' : 'Ready', () => { setReady(!state.ready); drawLobby(); hostMaybeStart(); }, '.primary', { disabled: !them, 'data-first': true }))), leave);
+  state.onPeer = drawLobby;
 }
 
 function hostMaybeStart() {
-  if (state.role !== 'host' || state.screen !== 'lobby' || !state.ready || !state.peer?.ready || state.peer.problem) return;
+  if (!canStart(state)) return;
   const matchId = `${Math.random().toString(36).slice(2, 10)}-${++state.matchCount}`;
   const builds = [state.build, state.peer.build];
   state.link.sendControl({ t: 'start', matchId, arena: arena.id, builds });
@@ -352,11 +414,15 @@ function onControl(msg) {
     if (msg.proto !== PROTOCOL || msg.version !== VERSION) problem = `Versions differ: you have v${VERSION}, they have v${msg.version}. Refresh both devices.`;
     else if (msg.content !== content.signature) problem = 'The two devices have different part data. Refresh both devices.';
     else if (!commanderOf(msg.commander) || !isValidBuild(content, msg.build)) problem = 'The other device sent a build this one does not know.';
-    state.peer = { commander: msg.commander, build: msg.build, ready: false, problem };
-    if (state.screen === 'lobby') drawLobby();
+    const changed = !!peer && !(peer.commander === msg.commander && sameBuild(peer.build, msg.build));
+    state.peer = { commander: msg.commander, build: msg.build, ready: false, problem, changed };
+    // We said yes to a rematch against the old build. Ask again.
+    if (changed && state.screen === 'result' && state.ready) setReady(false);
+    state.onPeer?.();
   } else if (msg.t === 'ready' && peer) {
     peer.ready = msg.ready;
-    if (state.screen === 'lobby') { drawLobby(); hostMaybeStart(); }
+    state.onPeer?.();
+    hostMaybeStart();
   } else if (msg.t === 'start' && state.role === 'guest' && peer && !peer.problem) {
     const where = content.arenaById.get(msg.arena);
     if (!where || !msg.builds.every(b => isValidBuild(content, b))) {
@@ -383,12 +449,18 @@ function beginFight(fight) {
   endFight();
   const sides = fight.commanders.map(commanderOf);
   stage.startFight(fight.arena, fight.commanders.map((id, i) => lookOf(id, fight.builds[i])), fight.local);
-  fight.hud = createHud(sides, fight.local, { touch: input.touchControls(), onMenu: toggleMenu });
+  fight.hud = createHud(sides, fight.local, {
+    touch: input.touchControls(), onMenu: toggleMenu, intro: introLine(fight), extra: fullButton({ tabindex: '-1' }) });
   fight.done = false;
   fight.menu = null;
   state.fight = fight;
   show('fight', fight.hud.root, toggleMenu);
   document.activeElement?.blur();
+}
+
+function introLine(fight) {
+  const score = seriesScore(state.series, fight, fight.local);
+  return score ? `Match ${gamesPlayed(state.series) + 1} · You ${score} ${commanderOf(fight.commanders[1 - fight.local]).name}` : '';
 }
 
 function endFight() {
@@ -426,6 +498,7 @@ function finishFight(f, now) {
   f.resultAt = now + 1900;
   const winner = f.match.result;
   const drawn = winner === 2;
+  state.series = addResult(state.series, { mode: f.mode, commanders: f.commanders, winner });
   if (f.mode === 'linked') {
     if (state.role === 'host') state.link?.sendControl({ t: 'over', matchId: f.matchId, winner });
     f.counted = profile.recordLinked(f.matchId, ...f.commanders, drawn ? null : f.commanders[winner]);
@@ -434,25 +507,49 @@ function finishFight(f, now) {
   }
 }
 
+function nextRival(id) {
+  const ids = RIVAL_LIST().map(c => c.id);
+  return ids[(ids.indexOf(id) + 1) % ids.length];
+}
+
 function resultScreen(f) {
   const winner = f.match.result, linked = f.mode === 'linked';
   const [me, foe] = [commanderOf(f.commanders[f.local]), commanderOf(f.commanders[1 - f.local])];
   const champ = winner === 2 ? null : commanderOf(f.commanders[winner]);
   const r = profile.headToHead(me.id, foe.id), p = profile.practice(me.id);
+  const score = gamesPlayed(state.series) > 1 ? `This sitting: ${me.name} ${seriesScore(state.series, f, f.local)} ${foe.name}` : '';
   const taunt = champ?.taunts?.length ? champ.taunts[Math.floor(Math.random() * champ.taunts.length)] : '';
   endFight();
   stage.startTitle(f.arena, f.commanders.map((id, i) => lookOf(id, f.builds[i])), 'up');
   const leave = () => { dropLink(); titleScreen(); };
+  // Thumbs are still hammering Jump and Fire when this opens: ignore presses for a moment.
+  const openedAt = performance.now();
+  const settled = fn => () => { if (performance.now() - openedAt > 600) fn(); };
+  const status = h('p.wait', { role: 'status' });
+  const again = btn('Rematch', settled(linked
+    ? () => { setReady(!state.ready); state.onPeer(); hostMaybeStart(); }
+    : () => startPractice(foe.id)), '.primary', { 'data-first': true });
   show('result', h('div.screen.panel.low', { style: { '--c': champ?.colors.primary ?? '#fff5df' } },
     h('h1', {}, champ ? `${champ.name} wins` : 'Double KO'),
     taunt && h('p.taunt', {}, `“${taunt}”`),
     h('p.label', {}, linked
       ? me.id === foe.id ? 'Same commander on both sides, so this one is not in the record.' : `Head to head: ${me.name} ${r.a} – ${r.b} ${foe.name}`
       : `Practice as ${me.name}: ${p.wins} won, ${p.losses} lost${p.draws ? `, ${p.draws} drawn` : ''}`),
+    score && h('p.set', {}, score),
+    linked && status,
     !f.counted && !(linked && me.id === foe.id) && h('p.warn', {}, 'This browser would not save the result.'),
-    h('div.row', {}, btn('Title', leave, '.quiet'),
-      linked ? null : btn('Garage', garageScreen),
-      btn(linked ? 'Back to lobby' : 'Fight again', linked ? lobbyScreen : startPractice, '.primary', { 'data-first': true }))), leave);
+    h('div.row', {}, btn(linked ? 'Leave' : 'Title', settled(leave), '.quiet'),
+      linked ? btn('Change build', settled(lobbyScreen)) : btn('Garage', settled(garageScreen)),
+      !linked && RIVAL_LIST().length > 1 && btn('Next rival', settled(() => startPractice(nextRival(foe.id)))),
+      again)), leave);
+  if (!linked) return;
+  state.onPeer = () => {
+    const { peer } = state;
+    again.textContent = state.ready ? 'Cancel rematch' : 'Rematch';
+    status.textContent = peer?.problem || (peer?.ready ? `${foe.name} wants a rematch.`
+      : peer?.changed ? `${foe.name} swapped parts and is in the lobby.` : state.ready ? `Waiting for ${foe.name}…` : 'Same builds, straight back in.');
+  };
+  state.onPeer();
 }
 
 // ---------- main loop ----------
@@ -477,6 +574,10 @@ function frame(now) {
   stage.roomy = document.body.classList.contains('has-touch');
   const { view, events } = f.match.frame(clock, input.active ? input.read() : { mx: 0, mz: 0, buttons: 0 });
   stage.draw(dt, view, events);
+  for (const e of events) if (e.type === EVENT.HIT) {
+    f.hud.pop(stage.project({ x: e.x, y: e.y + 0.9, z: e.z }), e.value, e.who);
+    if (e.who === f.local) input.rumble(e.value);
+  }
   let warning = '';
   if (f.mode === 'linked' && !f.done) {
     const quiet = state.role === 'guest' ? f.match.silence(clock) : clock - f.match.heardAt;
@@ -488,6 +589,7 @@ function frame(now) {
 }
 
 addEventListener('keydown', e => {
+  if (isFullscreenKey(e)) { e.preventDefault(); toggleFull(); return; }
   if (e.key === 'Escape') { e.preventDefault(); state.back?.(); return; }
   if (input.active || !e.key.startsWith('Arrow') || e.target.matches?.('textarea')) return;
   e.preventDefault();
@@ -510,7 +612,8 @@ async function boot() {
     let storage = null;
     try { storage = window.localStorage; } catch { /* blocked: play without saving */ }
     profile = new Profile(storage);
-    try { stage = new Stage(document.getElementById('stage')); }
+    try { stage = new Stage(document.getElementById('stage'), {
+      steady: new URLSearchParams(location.search).get('quality') === 'high', calm: matchMedia('(prefers-reduced-motion: reduce)').matches }); }
     catch { throw new Error('This browser could not start 3D graphics (WebGL). Turn on hardware acceleration or try another browser.'); }
     titleScreen();
     requestAnimationFrame(frame);

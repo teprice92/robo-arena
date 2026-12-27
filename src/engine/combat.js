@@ -16,6 +16,8 @@ export const TUNE = {
   chargeKnock: 65,        // flat meter from a landed charge
   armorCap: 60,
   blastEdge: 0.6,         // damage share at the rim of a blast
+  // Hit-stop: both robos hold still for this many ticks so a big hit reads as one.
+  freeze: { blast: 3, floored: 5, charge: 6, ko: 10 },
   charge: { windup: 0.34, lunge: 0.24, recover: 0.4, cooldown: 2.6, reach: 1.5, distance: 5.5 },
 };
 

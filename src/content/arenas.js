@@ -22,6 +22,17 @@ export const arenas = [
     ],
     theme: { floor: '#285568', wall: '#72b9ba', accent: '#ffd452', background: '#091c30' },
   },
+  {
+    id: 'bloomcoil', name: 'Bloomcoil Conservatory',
+    desc: 'Race down the open glasshouse aisle or slip through gaps in the orchid beds.',
+    size: [34, 30],
+    walls: [
+      { x: -4, z: -4, w: 13, d: 2, h: 4 }, { x: 4, z: 4, w: 13, d: 2, h: 4 },
+      { x: 8, z: -4, w: 3, d: 2, h: 1 }, { x: -8, z: 4, w: 3, d: 2, h: 1 },
+      { x: 0, z: -10, w: 2, d: 4, h: 2 }, { x: 0, z: 10, w: 2, d: 4, h: 2 },
+    ],
+    theme: { floor: '#264439', wall: '#85cc89', accent: '#ff78b9', background: '#210e30' },
+  },
 ];
 
 export default arenas;

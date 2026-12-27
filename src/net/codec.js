@@ -5,7 +5,7 @@
 import { SLOTS } from '../engine/combat.js';
 import { POD_TYPES } from '../engine/sim.js';
 
-export const PROTOCOL = 1;
+export const PROTOCOL = 2; // 2: charge progress, bomb timing, pod life
 export class CodecError extends Error {}
 const bad = msg => { throw new CodecError(msg); };
 
@@ -130,21 +130,21 @@ export function decodeInputs(data) {
 export function encodeSnapshot(match, s) {
   const lists = [s.bullets, s.bombs, s.pods, s.events].map(l => l.slice(-255));
   const [bullets, bombs, pods, events] = lists;
-  const w = new Writer(32 + 80 + bullets.length * 9 + bombs.length * 14 + pods.length * 10 + events.length * 12);
+  const w = new Writer(32 + 84 + bullets.length * 9 + bombs.length * 16 + pods.length * 11 + events.length * 12);
   header(w, KIND.SNAPSHOT, match);
   w.u32(s.tick); w.u8(s.phase); w.i8(s.winner); w.u8(s.timer * 50);
   for (const r of s.robots) {
     w.pos(r); w.i16(wrapAngle(r.yaw) * ANGLE);
-    w.u16(r.hp); w.u16(r.maxHp); w.u8(r.knock); w.u8(r.speed * 10); w.u8(r.flags);
+    w.u16(r.hp); w.u16(r.maxHp); w.u8(r.knock); w.u8(r.speed * 10); w.u16(r.flags); w.u8(r.act * 255);
     w.u8(r.ready.bomb * 255); w.u8(r.ready.pod * 255); w.u8(r.ready.charge * 255);
     w.u8(r.lock.kind); w.pos(r.lock);
   }
   w.u8(bullets.length);
   for (const b of bullets) { w.u16(b.id); w.u8(b.owner); w.pos(b); }
   w.u8(bombs.length);
-  for (const b of bombs) { w.u16(b.id); w.u8(b.owner | (b.landed ? 2 : 0)); w.pos(b); w.i16(b.tx * POS); w.i16(b.tz * POS); }
+  for (const b of bombs) { w.u16(b.id); w.u8(b.owner | (b.landed ? 2 : 0)); w.pos(b); w.pos({ x: b.tx, y: b.ty, z: b.tz }); w.u8(b.fill * 255); }
   w.u8(pods.length);
-  for (const p of pods) { w.u16(p.id); w.u8(p.owner); w.u8(POD_TYPES.indexOf(p.type)); w.pos(p); }
+  for (const p of pods) { w.u16(p.id); w.u8(p.owner | (p.armed ? 2 : 0)); w.u8(p.life * 255); w.u8(POD_TYPES.indexOf(p.type)); w.pos(p); }
   w.u8(events.length);
   for (const e of events) { w.u16(e.id); w.u8(e.type); w.u8(e.who); w.u16(e.value); w.pos(e); }
   return w.done();
@@ -156,24 +156,26 @@ export function decodeSnapshot(data) {
   const s = { tick: r.u32(), phase: r.u8(), winner: r.i8(), timer: r.u8() / 50 };
   if (s.phase > 2 || s.winner < -1 || s.winner > 2) bad('bad match state');
   s.robots = [0, 1].map(() => {
-    const o = { ...r.pos(), yaw: r.i16() / ANGLE, hp: r.u16(), maxHp: r.u16(), knock: r.u8(), speed: r.u8() / 10, flags: r.u8() };
+    const o = { ...r.pos(), yaw: r.i16() / ANGLE, hp: r.u16(), maxHp: r.u16(), knock: r.u8(), speed: r.u8() / 10, flags: r.u16(), act: r.u8() / 255 };
     o.ready = { bomb: r.u8() / 255, pod: r.u8() / 255, charge: r.u8() / 255 };
     o.lock = { kind: r.u8(), ...r.pos() };
     if (o.lock.kind > 2) bad('bad lock');
     return o;
   });
   const owner = n => (n > 1 ? bad('bad owner') : n);
+  const landing = p => ({ tx: p.x, ty: p.y, tz: p.z });
   const many = read => Array.from({ length: r.u8() }, read);
   s.bullets = many(() => ({ id: r.u16(), owner: owner(r.u8()), ...r.pos() }));
   s.bombs = many(() => {
     const id = r.u16(), bits = r.u8();
     if (bits > 3) bad('bad bomb');
-    return { id, owner: bits & 1, landed: bits > 1, ...r.pos(), tx: r.i16() / POS, tz: r.i16() / POS };
+    return { id, owner: bits & 1, landed: bits > 1, ...r.pos(), ...landing(r.pos()), fill: r.u8() / 255 };
   });
   s.pods = many(() => {
-    const id = r.u16(), who = owner(r.u8()), type = POD_TYPES[r.u8()];
+    const id = r.u16(), bits = r.u8(), life = r.u8() / 255, type = POD_TYPES[r.u8()];
+    if (bits > 3) bad('bad pod');
     if (!type) bad('bad pod type');
-    return { id, owner: who, type, ...r.pos() };
+    return { id, owner: bits & 1, type, ...r.pos(), life, armed: bits > 1 };
   });
   s.events = many(() => ({ id: r.u16(), type: r.u8(), who: owner(r.u8()), value: r.u16(), ...r.pos() }));
   r.end();

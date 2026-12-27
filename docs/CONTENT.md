@@ -1,4 +1,4 @@
-# Robo Arena v0.1.0 content
+# Robo Arena v0.2.0 content
 
 Import the read-only arrays `parts`, `commanders` and `arenas` from their matching
 `src/content/*.js` modules. Each array is also the default export. Resolve saved
@@ -18,7 +18,22 @@ Needleline shots around a contested corner. Marshall can draw locks with a
 decoy, dash under cloak and fire a close fan. Guest can mine a route around
 cover and double-jump over it, but has no air dash.
 
-## Proposed combat conventions
+The original presets remain in `signatureBuild`. Each `secondaryBuild` uses
+the same five slot keys and can be passed directly to the build resolver.
+
+Commander | Body | Gun | Bomb | Pod | Legs
+---|---|---|---|---|---
+Taylor | Apexwing | Gridpulse | Kerbskip | Pitflash | Latebrake
+Marshall | Embermask | Wispfork | Ghost Plum | Tailshade | Mistpads
+Guest | Keelback | Wispfork | Kerbskip | Reefpin | Latebrake
+
+Taylor’s papaya qualifying setup sacrifices HP for fast straights and late
+braking. Fire Gridpulse through Pitflash’s short tracking window. Marshall’s
+kitsune setup trades a second air dash for longer concealment. Leave a
+double behind and use two extra hops to line up a high lob. Guest can
+brake at a mine and cover the approach with short, frequent blasts.
+
+## Combat conventions
 
 Sum one part per slot. The body supplies base values and other parts supply
 signed modifiers. HP is starting health, armor is percentage damage reduction,
@@ -46,8 +61,11 @@ are floor, wall, accent and background.
 
 KALLAX (32 × 24) has four tall cubbies and low central docks.
 Tideyard (36 × 26) blocks the center and offsets the side lanes.
-Both layouts have rotational symmetry.
+Bloomcoil Conservatory (34 × 30) leaves a six-unit firing lane between
+orchid beds with staggered gaps to the outer paths.
+All three layouts have rotational symmetry.
 
 Run `node --test tests/content.test.mjs` with Node 24. Tests cover schema,
-references, cover bounds and all 243 loadout totals. Combat balance and
-behavior implementation still need gameplay verification.
+references, cover bounds and all 3,125 loadout totals. Each part beats
+every same-slot alternative on at least one stat and loses on another.
+Combat balance still needs playtesting.

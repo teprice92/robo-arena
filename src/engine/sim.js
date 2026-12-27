@@ -12,7 +12,7 @@ export const NEUTRAL = Object.freeze({ mx: 0, mz: 0, buttons: 0 });
 export const PHASE = { COUNTDOWN: 0, FIGHT: 1, OVER: 2 };
 export const EVENT = {
   SHOT: 0, HIT: 1, BLAST: 2, FLOORED: 3, REBOOT: 4, KO: 5, DASH: 6, JUMP: 7,
-  SPARK: 8, POD: 9, CHARGE: 10, THROW: 11, GO: 12,
+  SPARK: 8, POD: 9, CHARGE: 10, THROW: 11, GO: 12, WINDUP: 13, SLAM: 14,
 };
 export const LOCK = { ENEMY: 0, DECOY: 1, LOST: 2 };
 export const POD_TYPES = ['beacon', 'decoy', 'mine'];
@@ -31,7 +31,7 @@ const EVENT_KEEP = 20;          // ticks an event stays in snapshots, to outlive
 export function createWorld(arena, builds) {
   const [w] = arena.size;
   const world = {
-    arena, tick: 0, phase: PHASE.COUNTDOWN, timer: COUNTDOWN, winner: -1, nextId: 1,
+    arena, tick: 0, phase: PHASE.COUNTDOWN, timer: COUNTDOWN, winner: -1, nextId: 1, freeze: 0,
     robots: builds.map((parts, i) => {
       const side = i === 0 ? -1 : 1;
       const stats = sumStats(SLOTS.map(s => parts[s]));
@@ -41,7 +41,7 @@ export function createWorld(arena, builds) {
         knock: 0, sinceHit: 99, downT: 0, invulnT: 0,
         gunCd: 0, bombCd: 0, podCd: 0, dashCd: 0, chargeCd: 0,
         dashT: 0, dashX: 0, dashZ: 0, dashesLeft: 0, jumpsLeft: 0, cloakT: 0,
-        chargeT: 0, chargeStage: 0, chargeHit: false, prevButtons: 0,
+        chargeT: 0, chargeStage: 0, chargeHit: false, prevButtons: 0, taps: 0,
         lock: { kind: LOCK.ENEMY, x: -side * (w / 2 - 3), y: 0, z: 0 },
       };
     }),
@@ -53,6 +53,8 @@ export function createWorld(arena, builds) {
 function emit(world, type, x, y, z, who = 0, value = 0) {
   world.events.push({ id: world.nextId++ & 0xffff, tick: world.tick, type, x, y, z, who, value });
 }
+/** Hit-stop. It is part of the simulation so both linked devices feel the same beat. */
+function holdFor(world, ticks) { world.freeze = Math.max(world.freeze, ticks); }
 const newId = world => world.nextId++ & 0xffff;
 
 // ---------- geometry ----------
@@ -158,6 +160,7 @@ function hurt(world, target, raw, knock, x, y, z) {
   emit(world, EVENT.HIT, x, y, z, target.i, res.damage);
   if (res.floored || res.ko) {
     emit(world, res.ko ? EVENT.KO : EVENT.FLOORED, target.x, target.y, target.z, target.i);
+    holdFor(world, res.ko ? TUNE.freeze.ko : TUNE.freeze.floored);
     target.dashT = target.cloakT = 0;
     target.chargeStage = 0;
   }
@@ -176,6 +179,7 @@ function explode(world, owner, x, y, z, radius, damage) {
   const dist = Math.max(0, Math.hypot(target.x - x, target.y + HEIGHT / 2 - (y + HEIGHT / 2), target.z - z) - RADIUS);
   const raw = blastDamage(damage, dist, radius);
   if (raw > 0 && canBeHit(target)) {
+    holdFor(world, TUNE.freeze.blast);
     hurt(world, target, raw, raw * TUNE.blastKnock, target.x, target.y + 1, target.z);
     shove(target, target.x - x, target.z - z, 9);
   }
@@ -271,9 +275,13 @@ function pressJump(world, r, mx, mz) {
 function runCharge(world, r, enemy) {
   const c = TUNE.charge;
   r.chargeT -= DT;
+  // Face the lock while winding up: the drawn lane then shows where the lunge will go.
+  if (r.chargeStage === 1) r.yaw = Math.atan2(r.lock.x - r.x, r.lock.z - r.z);
   if (r.chargeStage === 2 && !r.chargeHit && canBeHit(enemy) &&
       Math.hypot(enemy.x - r.x, enemy.z - r.z) < c.reach && Math.abs(enemy.y - r.y) < HEIGHT) {
     r.chargeHit = true;
+    holdFor(world, TUNE.freeze.charge);
+    emit(world, EVENT.SLAM, (r.x + enemy.x) / 2, enemy.y + 1, (r.z + enemy.z) / 2, r.i);
     hurt(world, enemy, 90 + r.stats.speed * 3, TUNE.chargeKnock, enemy.x, enemy.y + 1, enemy.z);
     shove(enemy, enemy.x - r.x, enemy.z - r.z, 16);
   }
@@ -299,15 +307,19 @@ function stepRobot(world, r, enemy, input) {
   let mx = active ? input.mx : 0, mz = active ? input.mz : 0;
   const len = Math.hypot(mx, mz);
   if (len > 1) { mx /= len; mz /= len; }
-  const pressed = input.buttons & ~r.prevButtons;
+  // Taps made during hit-stop were saved up and count now.
+  const pressed = (input.buttons & ~r.prevButtons) | r.taps;
+  const held = input.buttons | r.taps;
+  r.taps = 0;
   r.prevButtons = input.buttons;
 
   if (active && r.chargeStage === 0) {
     if (pressed & BTN.JUMP) pressJump(world, r, mx, mz);
     if (pressed & BTN.CHARGE && r.chargeCd <= 0 && r.dashT <= 0) {
       r.chargeStage = 1; r.chargeT = TUNE.charge.windup; r.chargeHit = false; r.chargeCd = TUNE.charge.cooldown;
+      emit(world, EVENT.WINDUP, r.x, r.y, r.z, r.i);
     } else {
-      if (input.buttons & BTN.FIRE && r.gunCd <= 0) fireGun(world, r);
+      if (held & BTN.FIRE && r.gunCd <= 0) fireGun(world, r);
       if (pressed & BTN.BOMB && r.bombCd <= 0) throwBomb(world, r);
       if (pressed & BTN.POD && r.podCd <= 0) deployPod(world, r);
     }
@@ -441,6 +453,15 @@ function stepPod(world, p) {
 export function step(world, inputs) {
   world.tick++;
   world.events = world.events.filter(e => world.tick - e.tick < EVENT_KEEP);
+  if (world.freeze > 0) {
+    world.freeze--;
+    world.robots.forEach((r, i) => {
+      const { buttons } = inputs[i] ?? NEUTRAL;
+      r.taps |= buttons & ~r.prevButtons;
+      r.prevButtons = buttons;
+    });
+    return world;
+  }
   if (world.phase === PHASE.COUNTDOWN) {
     world.timer -= DT;
     if (world.timer <= 1e-9) { world.timer = 0; world.phase = PHASE.FIGHT; emit(world, EVENT.GO, 0, 0, 0); }
@@ -464,8 +485,21 @@ export function step(world, inputs) {
 
 // ---------- snapshots: what the renderer draws and the network carries ----------
 
-export const FLAG = { GROUNDED: 1, CLOAK: 2, INVULN: 4, DASH: 8, DOWN: 16, WINDUP: 32, LUNGE: 64, DEAD: 128 };
+export const FLAG = { GROUNDED: 1, CLOAK: 2, INVULN: 4, DASH: 8, DOWN: 16, WINDUP: 32, LUNGE: 64, DEAD: 128,
+  RECOVER: 256, MARKED: 512, DANGER: 1024 };
 const ready = (cd, full) => (full > 0 ? clamp(1 - cd / full, 0, 1) : 1);
+
+/** How far through its current charge stage a robo is, 0 to 1. */
+function chargeProgress(r) {
+  const c = TUNE.charge;
+  const full = [0, c.windup, c.lunge, c.recover][r.chargeStage];
+  return full ? clamp(1 - r.chargeT / full, 0, 1) : 0;
+}
+const markedBy = (world, r) => world.pods.some(p => p.type === 'beacon' && p.owner !== r.i && Math.hypot(r.x - p.x, r.z - p.z) <= p.radius);
+const underBomb = (world, r) => world.bombs.some(b => b.owner !== r.i &&
+  Math.hypot(r.x - (b.landed ? b.x : b.tx), r.y - (b.landed ? b.y : b.ty), r.z - (b.landed ? b.z : b.tz)) - RADIUS <= b.radius);
+/** 0 when thrown, 1 at the moment it goes off. Drives the filling circle on the floor. */
+const bombFill = (b, fuse) => clamp(1 - ((b.landed ? 0 : b.time - b.t) + Math.max(0, b.fuse)) / (b.time + fuse), 0, 1);
 
 export function snapshot(world) {
   return {
@@ -475,7 +509,9 @@ export function snapshot(world) {
       speed: Math.hypot(r.vx, r.vz),
       flags: (r.grounded ? FLAG.GROUNDED : 0) | (r.cloakT > 0 ? FLAG.CLOAK : 0) | (r.invulnT > 0 ? FLAG.INVULN : 0) |
         (r.dashT > 0 ? FLAG.DASH : 0) | (r.downT > 0 ? FLAG.DOWN : 0) | (r.chargeStage === 1 ? FLAG.WINDUP : 0) |
-        (r.chargeStage === 2 ? FLAG.LUNGE : 0) | (r.hp <= 0 ? FLAG.DEAD : 0),
+        (r.chargeStage === 2 ? FLAG.LUNGE : 0) | (r.hp <= 0 ? FLAG.DEAD : 0) |
+        (r.chargeStage === 3 ? FLAG.RECOVER : 0) | (markedBy(world, r) ? FLAG.MARKED : 0) | (underBomb(world, r) ? FLAG.DANGER : 0),
+      act: chargeProgress(r),
       ready: {
         bomb: ready(r.bombCd, r.parts.bomb.behavior.cooldown), pod: ready(r.podCd, r.parts.pod.behavior.cooldown),
         charge: ready(r.chargeCd, TUNE.charge.cooldown),
@@ -483,8 +519,11 @@ export function snapshot(world) {
       lock: { ...r.lock },
     })),
     bullets: world.bullets.map(b => ({ id: b.id, owner: b.owner, x: b.x, y: b.y, z: b.z })),
-    bombs: world.bombs.map(b => ({ id: b.id, owner: b.owner, x: b.x, y: b.y, z: b.z, landed: b.landed, tx: b.landed ? b.x : b.tx, tz: b.landed ? b.z : b.tz })),
-    pods: world.pods.map(p => ({ id: p.id, owner: p.owner, type: p.type, x: p.x, y: p.y, z: p.z })),
+    bombs: world.bombs.map(b => ({ id: b.id, owner: b.owner, x: b.x, y: b.y, z: b.z, landed: b.landed,
+      tx: b.landed ? b.x : b.tx, ty: b.landed ? b.y : b.ty, tz: b.landed ? b.z : b.tz,
+      fill: bombFill(b, world.robots[b.owner].parts.bomb.behavior.fuse) })),
+    pods: world.pods.map(p => ({ id: p.id, owner: p.owner, type: p.type, x: p.x, y: p.y, z: p.z,
+      life: clamp(p.life / world.robots[p.owner].parts.pod.behavior.duration, 0, 1), armed: p.type !== 'mine' || p.age > MINE_ARM })),
     events: world.events.map(e => ({ id: e.id, type: e.type, who: e.who, value: e.value, x: e.x, y: e.y, z: e.z })),
   };
 }

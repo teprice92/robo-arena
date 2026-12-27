@@ -17,6 +17,7 @@ export const CONTROL_HELP = [
   ['Pod', 'L', 'Y / Triangle or left bumper'],
   ['Charge attack', 'I', 'Left trigger'],
   ['Menu', 'Esc', 'Start'],
+  ['Full screen', 'F', 'On-screen button'],
 ];
 
 export class Input {
@@ -62,6 +63,15 @@ export class Input {
     }
     const len = Math.hypot(mx, mz);
     return len > 1 ? { mx: mx / len, mz: mz / len, buttons } : { mx, mz, buttons };
+  }
+
+  /** Shakes the controller or phone when you are hit, where the device can. */
+  rumble(damage) {
+    const strength = Math.min(1, 0.25 + damage / 150), duration = 70 + Math.min(180, damage);
+    try {
+      for (const pad of this.#pads()) pad.vibrationActuator?.playEffect?.('dual-rumble', { duration, strongMagnitude: strength, weakMagnitude: strength * 0.6 })?.catch?.(() => {});
+      if (document.body.classList.contains('has-touch') && damage >= 40) navigator.vibrate?.(Math.round(duration / 3));
+    } catch { /* not supported here */ }
   }
 
   /** Gamepad presses for menus: { dx, dy, accept, back, start }. Call every frame. */

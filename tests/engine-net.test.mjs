@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as starter from '../src/engine/fallback-content.js';
 import { indexContent, resolveBuild } from '../src/engine/content.js';
 import { BTN, NEUTRAL, PHASE, createWorld, snapshot, step } from '../src/engine/sim.js';
+import { VERSION } from '../src/engine/version.js';
 import { createAI } from '../src/engine/ai.js';
 import { GuestMatch, HostMatch } from '../src/engine/match.js';
 import {
@@ -35,7 +36,7 @@ function busySnapshot() {
 
 test('control messages round-trip and drop unknown fields', () => {
   const messages = [
-    { t: 'hello', proto: PROTOCOL, version: '0.1.0', content: 'abcd1234', commander: 'taylor', build },
+    { t: 'hello', proto: PROTOCOL, version: VERSION, content: 'abcd1234', commander: 'taylor', build },
     { t: 'ready', ready: true },
     { t: 'start', matchId: 'm1', arena: 'fb-shelf', builds: [build, build] },
     { t: 'over', matchId: 'm1', winner: 2 },

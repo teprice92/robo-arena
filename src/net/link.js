@@ -3,7 +3,7 @@ import { decodeControl, encodeControl } from './codec.js';
 import { decodeSignal, encodeSignal } from './signal.js';
 
 // STUN lets devices on different networks try to find each other. There is no
-// relay (TURN) in v0.1, so some networks will refuse; same Wi-Fi is the target.
+// relay (TURN) yet, so some networks will refuse; same Wi-Fi is the target.
 export const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 const GATHER_LIMIT = 3500;
 const LOST_GRACE = 6000;
