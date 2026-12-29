@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // AI-vs-AI fights. A rough smell test for balance, not a verdict: the practice AI
 // does not play like a person. Seeded, so the same code gives the same numbers.
+// Both sides play on Hard, the difficulty that uses its parts the most.
 //   1. every commander's signature build against the others
 //   2. every part against the others in its slot, on otherwise identical robos
 // Usage: node tools/balance.mjs [fights per pairing] [content folder]
@@ -22,12 +23,13 @@ export function seeded(seed) {
   };
 }
 
-/** Fights two resolved builds, swapping sides every other time. */
-export function duel(arena, a, b, fights, seed = 1) {
+/** Fights two resolved builds, swapping sides every other time. levels: the difficulty a and b play at. */
+export function duel(arena, a, b, fights, seed = 1, levels = ['hard', 'hard']) {
   const out = { a: 0, b: 0, draws: 0, unfinished: 0, seconds: 0 };
   for (let n = 0; n < fights; n++) {
     const world = createWorld(arena, n % 2 ? [b, a] : [a, b]);
-    const ais = [createAI(0, seeded(seed * 7919 + n * 2)), createAI(1, seeded(seed * 7919 + n * 2 + 1))];
+    const [first, second] = n % 2 ? [levels[1], levels[0]] : levels;
+    const ais = [createAI(0, seeded(seed * 7919 + n * 2), first), createAI(1, seeded(seed * 7919 + n * 2 + 1), second)];
     while (world.phase !== PHASE.OVER && world.tick < TICK_RATE * 300) step(world, ais.map(ai => ai(world)));
     out.seconds += world.tick / TICK_RATE / fights;
     if (world.phase !== PHASE.OVER) out.unfinished++;

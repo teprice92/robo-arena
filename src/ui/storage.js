@@ -1,6 +1,8 @@
-// Everything kept on this device: last commander, saved builds, records.
+// Everything kept on this device: last commander, practice difficulty, saved builds, records.
+import { DEFAULT_DIFFICULTY, difficultyOf } from '../engine/ai.js';
+
 const KEY = 'robo-arena/v1';
-const blank = () => ({ commander: null, builds: {}, linked: {}, practice: {}, counted: [] });
+const blank = () => ({ commander: null, difficulty: DEFAULT_DIFFICULTY, builds: {}, linked: {}, practice: {}, counted: [] });
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const count = v => (Number.isInteger(v) && v >= 0 ? v : 0);
 
@@ -16,6 +18,7 @@ export class Profile {
       if (isMap(saved)) {
         for (const k of ['builds', 'linked', 'practice']) if (isMap(saved[k])) this.data[k] = saved[k];
         if (typeof saved.commander === 'string') this.data.commander = saved.commander;
+        this.data.difficulty = difficultyOf(saved.difficulty);
         if (Array.isArray(saved.counted)) this.data.counted = saved.counted;
       }
     } catch { /* unreadable save: start fresh */ }
@@ -27,6 +30,7 @@ export class Profile {
   }
 
   setCommander(id) { this.data.commander = id; return this.save(); }
+  setDifficulty(id) { this.data.difficulty = difficultyOf(id); return this.save(); }
   buildFor(id) { return this.data.builds[id] ?? null; }
   setBuild(id, build) { this.data.builds[id] = { ...build }; return this.save(); }
 

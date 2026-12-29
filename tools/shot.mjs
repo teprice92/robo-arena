@@ -93,6 +93,8 @@ const SHOTS = {
     await sleep(800);
     await page.save(out);
   },
+  /** Practice only: the Easy / Normal / Hard choice above the commanders. */
+  async difficulty(page, out) { await page.click('Practice vs AI'); await sleep(1200); await page.save(out); },
   /** A real practice fight, played with real key events. Small while playing, because software rendering is slow. */
   async fight(page, out) {
     await page.size(320, 180);

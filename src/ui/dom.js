@@ -23,9 +23,11 @@ export function moveFocus(root, dx, dy) {
   if (!all.includes(from)) { all[0].focus(); return; }
   const mid = e => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; };
   const [x, y] = mid(from);
+  // Left and right stay inside a [data-row], so overshooting its end does not land on some far button.
+  const row = dx ? from.closest('[data-row]') : null;
   let best = null, score = Infinity;
   for (const e of all) {
-    if (e === from) continue;
+    if (e === from || (row && !row.contains(e))) continue;
     const [ex, ey] = mid(e);
     const along = (ex - x) * dx + (ey - y) * dy, across = Math.abs((ex - x) * dy) + Math.abs((ey - y) * dx);
     if (along <= 4) continue;

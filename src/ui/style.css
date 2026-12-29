@@ -68,6 +68,13 @@ thead th { color: var(--soft); font-size: 14px; }
 .card strong { font: 800 28px/1 var(--display); }
 .card small { margin-top: 10px; color: var(--soft); }
 
+.difficulty { display: grid; gap: 8px; }
+.difficulty p { font-size: 14px; color: var(--soft); }
+.levels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; max-width: 460px; }
+.level { min-height: 48px; padding: 8px 5px; border: 0; border-radius: 6px; background: var(--ink-2); font: 700 18px/1.1 var(--display); }
+.level:hover { background: #3c3c5c; }
+.level[aria-pressed=true] { background: var(--cream); color: var(--ink); }
+
 /* Garage */
 .garage { pointer-events: none; }
 .garage > * { pointer-events: auto; }
@@ -236,6 +243,8 @@ thead th { color: var(--soft); font-size: 14px; }
   .bench .btn { min-height: 44px; font-size: 16px; padding: 6px 12px; }
   .cards { grid-template-columns: repeat(3, 1fr); }
   .card { padding: 14px; }
+  .difficulty { grid-template-columns: auto minmax(0, 330px) 1fr; gap: 4px 14px; align-items: center; }
+  .level { min-height: 44px; font-size: 16px; }
   .card .emblem { font-size: 30px; }
   .screen.panel.low { gap: 7px; padding-top: 8px; padding-bottom: 10px; max-height: 100%; }
   .panel.low h1 { font-size: 24px; }

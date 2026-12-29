@@ -2,7 +2,7 @@
 import { VERSION } from '../engine/version.js';
 import { SLOTS } from '../engine/combat.js';
 import { compareBehavior, compareTotals, signed } from '../engine/compare.js';
-import { createAI } from '../engine/ai.js';
+import { DIFFICULTIES, DIFFICULTY_ORDER, createAI } from '../engine/ai.js';
 import { EVENT } from '../engine/sim.js';
 import { isValidBuild, loadContent, repairBuild, resolveBuild } from '../engine/content.js';
 import { GuestMatch, HostMatch, LocalMatch } from '../engine/match.js';
@@ -120,14 +120,30 @@ function controlsScreen() {
 
 // ---------- commander ----------
 
+/** Easy / Normal / Hard. Practice only: linked play never reads it. */
+function difficultyPicker() {
+  const about = h('p', { 'aria-live': 'polite' });
+  const buttons = DIFFICULTY_ORDER.map(id => h('button.level', { type: 'button', onclick: () => { profile.setDifficulty(id); draw(); } }, DIFFICULTIES[id].name));
+  function draw() {
+    const now = profile.data.difficulty;
+    buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(DIFFICULTY_ORDER[i] === now)));
+    about.textContent = DIFFICULTIES[now].blurb;
+  }
+  draw();
+  return h('section.difficulty', {}, h('h2', { id: 'difficulty' }, 'AI difficulty'),
+    h('div.levels', { role: 'group', 'data-row': true, 'aria-labelledby': 'difficulty' }, buttons), about);
+}
+
 function commanderScreen() {
-  const last = profile.data.commander;
+  // Focus starts on a commander, not on the difficulty above them.
+  const first = (commanderOf(profile.data.commander) ?? content.commanders[0]).id;
   show('commander', h('div.screen.panel.wide', {},
     h('h1', {}, 'Choose your commander'),
+    state.mode === 'practice' && difficultyPicker(),
     h('div.cards', {}, content.commanders.map(c => {
       const p = profile.practice(c.id);
       return h('button.card', {
-        type: 'button', style: { '--c': c.colors.primary, '--a': c.colors.accent }, 'data-first': c.id === last,
+        type: 'button', style: { '--c': c.colors.primary, '--a': c.colors.accent }, 'data-first': c.id === first,
         onclick: () => { state.commander = c.id; profile.setCommander(c.id); state.build = savedBuild(c.id); garageScreen(); },
       }, h('span.emblem', {}, c.emblem), h('strong', {}, c.name), h('span', {}, c.title),
       h('small', {}, `Practice ${p.wins} won, ${p.losses} lost`));
@@ -231,9 +247,10 @@ function startPractice(rivalId = null) {
   const rivals = RIVAL_LIST();
   const rival = commanderOf(rivalId) ?? rivals[Math.floor(Math.random() * rivals.length)] ?? commanderOf(state.commander);
   const builds = [state.build, repairBuild(content, null, rival)];
+  const { difficulty } = profile.data;
   beginFight({
-    mode: 'practice', local: 0, commanders: [state.commander, rival.id], builds, arena,
-    match: new LocalMatch(arena, builds.map(b => resolveBuild(content, b)), createAI(1)),
+    mode: 'practice', difficulty, local: 0, commanders: [state.commander, rival.id], builds, arena,
+    match: new LocalMatch(arena, builds.map(b => resolveBuild(content, b)), createAI(1, Math.random, difficulty)),
   });
 }
 
@@ -460,7 +477,8 @@ function beginFight(fight) {
 
 function introLine(fight) {
   const score = seriesScore(state.series, fight, fight.local);
-  return score ? `Match ${gamesPlayed(state.series) + 1} · You ${score} ${commanderOf(fight.commanders[1 - fight.local]).name}` : '';
+  return [fight.mode === 'practice' && `${DIFFICULTIES[fight.difficulty].name} AI`,
+    score && `Match ${gamesPlayed(state.series) + 1} · You ${score} ${commanderOf(fight.commanders[1 - fight.local]).name}`].filter(Boolean).join(' · ');
 }
 
 function endFight() {
